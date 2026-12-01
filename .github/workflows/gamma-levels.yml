@@ -25,4 +25,4 @@ jobs:
           HOUR_FLAG="--only-hour 7"
           if [ "$MANUAL" = "true" ]; then HOUR_FLAG=""; fi
           python gex_levels.py --symbol NDX --auto-fut "NQ=F" --dte0 $HOUR_FLAG --webhook "$WEBHOOK"
-          python gex_levels.py --symbol SPX --auto-fut "ES=F" --dte0 $HOUR_FLAG --webhook "$WEBHOOK"
+          python gex_levels.py --symbol SPX --fallback SPY --auto-fut "ES=F" --dte0 $HOUR_FLAG --webhook "$WEBHOOK"

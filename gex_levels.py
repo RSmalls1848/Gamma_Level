@@ -119,6 +119,26 @@ def find_hvl(spot, rows, now, width=0.06, steps=241):
     return min(flips, key=lambda f: abs(f - spot)) if flips else None
 
 
+def use_fallback(a):
+    """Re-run with the --fallback symbol (mapped by ratio, since it is usually an ETF)."""
+    if not a.fallback:
+        return
+    print(f"Trying {a.fallback.upper()} instead.")
+    args, skip = [], False
+    for i, x in enumerate(sys.argv[1:]):
+        if skip:
+            skip = False
+            continue
+        if x in ("--symbol", "--fallback"):
+            skip = True
+            continue
+        args.append(x)
+    if a.fut is not None and "--fut" not in args:
+        args += ["--fut", str(a.fut)]
+    sys.argv = [sys.argv[0], "--symbol", a.fallback.upper()] + args
+    main()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--symbol", default="NDX", help="Options underlying: NDX (NQ), SPX (ES), QQQ, SPY ...")
@@ -132,6 +152,7 @@ def main():
     ap.add_argument("--webhook", help="Discord webhook URL to post the levels to")
     ap.add_argument("--now", help="Override current time, ISO format (testing)")
     ap.add_argument("--auto-fut", metavar="TICKER", help="Fetch the futures price from Yahoo (e.g. NQ=F) instead of --fut")
+    ap.add_argument("--fallback", metavar="SYMBOL", help="If no usable options data for --symbol, use this one instead (e.g. SPY for SPX)")
     ap.add_argument("--only-hour", type=int, help="Exit quietly unless the current ET hour equals this (for DST-proof cron)")
     a = ap.parse_args()
 
@@ -158,7 +179,7 @@ def main():
         future = sorted({r["exp"] for r in rows if r["exp"] >= today})
         if not future:
             print(f"No upcoming {sym} expiries found. Nothing posted.")
-            return
+            return use_fallback(a)
         start = today if (today in future and now.hour < 16) else next((e for e in future if e > today), future[0])
         use = None
         for e in [x for x in future if x >= start]:
@@ -167,7 +188,7 @@ def main():
                 break
         if use is None:
             print(f"No {sym} expiries with open interest found yet. Nothing posted.")
-            return
+            return use_fallback(a)
         rows = [r for r in rows if r["exp"] == use]
         exp_tag = f"0DTE ({use:%m/%d})" if use == start else f"next exp ({use:%m/%d})"
     else:
@@ -176,7 +197,7 @@ def main():
     rows = [r for r in rows if r["oi"] > 0 and abs(r["strike"] / spot - 1) <= a.range]
     if not rows:
         print(f"No {sym} options with open interest in range. Nothing posted.")
-        return
+        return use_fallback(a)
 
     call_gex, put_gex = defaultdict(float), defaultdict(float)
     for r in rows:
