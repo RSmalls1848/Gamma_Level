@@ -12,6 +12,10 @@ on:
         description: "Post the glossary of terms instead of today's levels"
         type: boolean
         default: false
+      install_guide:
+        description: "Post the TradingView install guide instead of today's levels"
+        type: boolean
+        default: false
 
 jobs:
   post:
@@ -28,6 +32,7 @@ jobs:
           MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
           CRON: ${{ github.event.schedule }}
         run: |
+          if [ "${{ inputs.install_guide }}" = "true" ]; then python gex_levels.py --install --webhook "$WEBHOOK"; exit 0; fi
           if [ "${{ inputs.glossary }}" = "true" ]; then python gex_levels.py --glossary --webhook "$WEBHOOK"; exit 0; fi
           python gex_levels.py --symbol NDX --auto-fut "NQ=F" --dte0 --webhook "$WEBHOOK"
           python gex_levels.py --symbol SPX --fallback SPY --auto-fut "ES=F" --dte0 --webhook "$WEBHOOK"
