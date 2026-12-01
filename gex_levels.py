@@ -322,6 +322,10 @@ def main():
         elif regime == "NEGATIVE":
             guide.append("\u2022 **Plan**: trade with the move, don't fade it. If price breaks a put wall, the next put wall is the target. "
                          "Favor *aggression* \U0001F40B signals in the direction of the move.")
+        if hv is not None and abs(px - hv) / px > 0.02:
+            guide.append(f"\u26a0\ufe0f **Caution**: the HVL is {abs(px - hv) / px * 100:.1f}% from price, which is unusually far. "
+                         "It may be real (a strongly one-sided market), or it may come from weak options data. "
+                         "Treat the HVL and regime as rough; the walls are more reliable.")
         if hv is not None:
             guide.append(f"\u2022 **Flip line**: if {fut_name} crosses {f(hv)} (HVL), the regime flips. Switch playbooks.")
         guide.append("\u2022 **Entry rule**: only trade a gold whale candle with a \U0001F40B signal *at* one of these levels. No level, no trade.")
