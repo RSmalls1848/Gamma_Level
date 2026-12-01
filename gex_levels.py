@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""
+gex_levels.py — build the gamma levels for the "Gamma Levels + Context" TradingView indicator.
+
+Pulls the free (15-min delayed) CBOE options chain, computes dealer gamma exposure (GEX) per strike,
+finds Call walls (C1-C3), Put walls (P1-P3), Absolute-gamma strikes (Ab1-Ab3) and the HVL / gamma-flip
+(the price where total dealer gamma changes sign), converts everything to futures prices, and prints
+one line to paste into the indicator's "Levels" box.
+
+Examples
+  python gex_levels.py --symbol NDX --fut 26838.25 --dte0          # 0DTE levels for NQ
+  python gex_levels.py --symbol NDX --fut 26838.25 --max-dte 30    # all expiries out to 30 days
+  python gex_levels.py --symbol SPX --fut 6712.50 --dte0           # ES
+  python gex_levels.py --symbol QQQ --fut 26838.25 --map ratio     # ETF chain mapped by ratio
+  python gex_levels.py ... --webhook https://discord.com/api/webhooks/...   # also post to Discord
+
+Assumptions (standard GEX convention): dealers are long call gamma and short put gamma, so
+call GEX = +gamma*OI*100*S^2*1%, put GEX = -gamma*OI*100*S^2*1%.
+"""
+import argparse
+import datetime as dt
+import json
+import math
+import re
+import sys
+import urllib.request
+from collections import defaultdict
+from zoneinfo import ZoneInfo
+
+ET = ZoneInfo("America/New_York")
+CBOE_URL = "https://cdn.cboe.com/api/global/delayed_quotes/options/{}.json"
+OPT_RE = re.compile(r"^([A-Z]+)(\d{6})([CP])(\d{8})$")
+INDEXES = {"SPX", "NDX", "RUT", "VIX", "XSP", "DJX"}
+
+
+def load_chain(symbol, path=None):
+    if path:
+        with open(path) as f:
+            return json.load(f)
+    sym = ("_" + symbol) if symbol in INDEXES else symbol
+    req = urllib.request.Request(CBOE_URL.format(sym), headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+
+
+def parse_options(chain):
+    data = chain["data"]
+    spot = float(data.get("current_price") or data.get("close"))
+    rows = []
+    for o in data["options"]:
+        m = OPT_RE.match(o["option"])
+        if not m:
+            continue
+        exp = dt.datetime.strptime(m.group(2), "%y%m%d").date()
+        rows.append({
+            "exp": exp,
+            "type": m.group(3),
+            "strike": int(m.group(4)) / 1000.0,
+            "gamma": float(o.get("gamma") or 0.0),
+            "iv": float(o.get("iv") or 0.0),
+            "oi": float(o.get("open_interest") or 0.0),
+        })
+    return spot, rows
+
+
+def bs_gamma(S, K, iv, T):
+    if iv <= 0 or T <= 0 or S <= 0:
+        return 0.0
+    d1 = (math.log(S / K) + 0.5 * iv * iv * T) / (iv * math.sqrt(T))
+    return math.exp(-0.5 * d1 * d1) / (math.sqrt(2 * math.pi) * S * iv * math.sqrt(T))
+
+
+def years_to_expiry(exp, now):
+    close = dt.datetime.combine(exp, dt.time(16, 0), tzinfo=ET)
+    return max((close - now).total_seconds(), 15 * 60) / (365.0 * 24 * 3600)
+
+
+def total_gex_at(S, rows, now):
+    tot = 0.0
+    for r in rows:
+        g = bs_gamma(S, r["strike"], r["iv"], years_to_expiry(r["exp"], now))
+        sign = 1.0 if r["type"] == "C" else -1.0
+        tot += sign * g * r["oi"] * 100 * S * S * 0.01
+    return tot
+
+
+def find_hvl(spot, rows, now, width=0.06, steps=241):
+    """Gamma flip: price where total dealer GEX crosses zero, closest to spot."""
+    lo, hi = spot * (1 - width), spot * (1 + width)
+    xs = [lo + (hi - lo) * i / (steps - 1) for i in range(steps)]
+    ys = [total_gex_at(x, rows, now) for x in xs]
+    flips = []
+    for i in range(1, steps):
+        if ys[i - 1] == 0 or (ys[i - 1] < 0) != (ys[i] < 0):
+            x0, x1, y0, y1 = xs[i - 1], xs[i], ys[i - 1], ys[i]
+            flips.append(x0 if y1 == y0 else x0 - y0 * (x1 - x0) / (y1 - y0))
+    return min(flips, key=lambda f: abs(f - spot)) if flips else None
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--symbol", default="NDX", help="Options underlying: NDX (NQ), SPX (ES), QQQ, SPY ...")
+    ap.add_argument("--fut", type=float, help="Current futures price to map levels onto (e.g. NQ). Omit = raw strikes")
+    ap.add_argument("--map", choices=["basis", "ratio"], help="basis = add (fut-spot); ratio = scale by fut/spot. Default: basis for indexes, ratio for ETFs")
+    ap.add_argument("--dte0", action="store_true", help="Only today's expiry (0DTE)")
+    ap.add_argument("--max-dte", type=int, default=45, help="Max days to expiry when not --dte0")
+    ap.add_argument("--range", type=float, default=0.05, help="Only strikes within +/- this fraction of spot")
+    ap.add_argument("--tick", type=float, default=0.25, help="Futures tick size for rounding")
+    ap.add_argument("--file", help="Read chain JSON from a file instead of downloading")
+    ap.add_argument("--webhook", help="Discord webhook URL to post the levels to")
+    ap.add_argument("--now", help="Override current time, ISO format (testing)")
+    ap.add_argument("--auto-fut", metavar="TICKER", help="Fetch the futures price from Yahoo (e.g. NQ=F) instead of --fut")
+    ap.add_argument("--only-hour", type=int, help="Exit quietly unless the current ET hour equals this (for DST-proof cron)")
+    a = ap.parse_args()
+
+    sym = a.symbol.upper()
+    now = dt.datetime.fromisoformat(a.now).replace(tzinfo=ET) if a.now else dt.datetime.now(ET)
+    if a.only_hour is not None and now.hour != a.only_hour:
+        print(f"Not {a.only_hour}:00 ET yet (now {now:%H:%M} ET) - skipping.")
+        return
+    if a.auto_fut and a.fut is None:
+        import yfinance as yf
+        a.fut = float(yf.Ticker(a.auto_fut).history(period="5d", interval="1m")["Close"].dropna().iloc[-1])
+    spot, rows = parse_options(load_chain(sym, a.file))
+
+    today = now.date()
+    if a.dte0:
+        rows = [r for r in rows if r["exp"] == today]
+        if not rows:
+            print(f"No {sym} options expire today ({today}) - market holiday? Nothing posted.")
+            return
+        exp_tag = f"0DTE ({today:%m/%d})"
+    else:
+        rows = [r for r in rows if 0 <= (r["exp"] - today).days <= a.max_dte]
+        exp_tag = f"≤{a.max_dte}DTE"
+    rows = [r for r in rows if r["oi"] > 0 and abs(r["strike"] / spot - 1) <= a.range]
+    if not rows:
+        sys.exit("No options with open interest in range.")
+
+    call_gex, put_gex = defaultdict(float), defaultdict(float)
+    for r in rows:
+        g = r["gamma"] or bs_gamma(spot, r["strike"], r["iv"], years_to_expiry(r["exp"], now))
+        v = g * r["oi"] * 100 * spot * spot * 0.01
+        (call_gex if r["type"] == "C" else put_gex)[r["strike"]] += v
+    strikes = sorted(set(call_gex) | set(put_gex))
+    net = {k: call_gex[k] - put_gex[k] for k in strikes}
+
+    # Call walls = resistance above spot, put walls = support below spot (as on the chart in the video)
+    calls = sorted([k for k in call_gex if k >= spot], key=call_gex.get, reverse=True)[:3]
+    puts = sorted([k for k in put_gex if k <= spot], key=put_gex.get, reverse=True)[:3]
+    used = set(calls) | set(puts)
+    absg = [k for k in sorted(net, key=lambda k: abs(net[k]), reverse=True) if k not in used][:3]
+    hvl = find_hvl(spot, rows, now)
+
+    mode = a.map or ("basis" if sym in INDEXES else "ratio")
+
+    def conv(px):
+        if a.fut is None:
+            return px
+        out = px + (a.fut - spot) if mode == "basis" else px * (a.fut / spot)
+        return round(out / a.tick) * a.tick
+
+    def fmt(px):
+        v = conv(px)
+        return f"{v:.2f}".rstrip("0").rstrip(".")
+
+    def strength(v, mx):
+        return int(round(100 * v / mx)) if mx else 100
+
+    parts = []
+    mc = call_gex[calls[0]] if calls else 0
+    mp = put_gex[puts[0]] if puts else 0
+    ma = abs(net[absg[0]]) if absg else 0
+    parts += [f"C{i+1}:{fmt(k)}:{strength(call_gex[k], mc)}" for i, k in enumerate(calls)]
+    parts += [f"P{i+1}:{fmt(k)}:{strength(put_gex[k], mp)}" for i, k in enumerate(puts)]
+    if hvl is not None:
+        parts.append(f"HVL:{fmt(hvl)}")
+    parts += [f"Ab{i+1}:{fmt(k)}:{strength(abs(net[k]), ma)}" for i, k in enumerate(absg)]
+    line = ", ".join(parts)
+
+    total = sum(net.values())
+    regime = "n/a" if hvl is None else ("POSITIVE" if spot >= hvl else "NEGATIVE")
+    print(f"{sym} spot {spot:,.2f} | {exp_tag} | net GEX ${total/1e9:,.2f}B per 1% | regime {regime}")
+    if a.fut is not None:
+        print(f"Mapped to futures {a.fut:,.2f} using {mode} ({'+' if a.fut >= spot else ''}{a.fut - spot:,.2f})" if mode == "basis"
+              else f"Mapped to futures {a.fut:,.2f} using ratio {a.fut/spot:.4f}")
+    print(f"Expiry tag: {exp_tag}")
+    print("\nPaste into the indicator:\n" + line)
+
+    if a.webhook:
+        fut_txt = f" | {a.auto_fut or 'fut'} {a.fut:,.2f}" if a.fut is not None else ""
+        msg = {"content": f"**Gamma levels {sym} - {exp_tag}** | regime **{regime}**{fut_txt}\n"
+                          f"Paste into GEX Levels > Levels (set Expiry tag to `{exp_tag}`):\n```{line}```"}
+        req = urllib.request.Request(a.webhook, data=json.dumps(msg).encode(),
+                                     headers={"Content-Type": "application/json", "User-Agent": "gex-levels"})
+        urllib.request.urlopen(req, timeout=20)
+        print("Posted to Discord.")
+
+
+if __name__ == "__main__":
+    main()

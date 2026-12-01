@@ -1,0 +1,28 @@
+name: Gamma Levels (NQ + ES 0DTE)
+
+on:
+  schedule:
+    # GitHub cron runs on UTC. Both lines fire every weekday; the script only posts
+    # when it is 7 AM in New York, so it stays at ~7:32 AM ET through daylight-saving changes.
+    - cron: "32 11 * * 1-5"
+    - cron: "32 12 * * 1-5"
+  workflow_dispatch:   # "Run workflow" button for a manual post
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install yfinance
+      - name: Post gamma levels to Discord
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_GAMMA }}
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          HOUR_FLAG="--only-hour 7"
+          if [ "$MANUAL" = "true" ]; then HOUR_FLAG=""; fi
+          python gex_levels.py --symbol NDX --auto-fut "NQ=F" --dte0 $HOUR_FLAG --webhook "$WEBHOOK"
+          python gex_levels.py --symbol SPX --auto-fut "ES=F" --dte0 $HOUR_FLAG --webhook "$WEBHOOK"
