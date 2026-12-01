@@ -21,6 +21,7 @@ import argparse
 import datetime as dt
 import json
 import math
+import os
 import re
 import sys
 import urllib.request
@@ -176,6 +177,7 @@ def main():
     ap.add_argument("--auto-fut", metavar="TICKER", help="Fetch the futures price from Yahoo (e.g. NQ=F) instead of --fut")
     ap.add_argument("--glossary", action="store_true", help="Post the glossary of terms to Discord and exit")
     ap.add_argument("--fallback", metavar="SYMBOL", help="If no usable options data for --symbol, use this one instead (e.g. SPY for SPX)")
+    ap.add_argument("--cron", help="The schedule that fired (from GitHub). Posts only from the run that matches 7:32 AM New York time, however late it starts")
     ap.add_argument("--only-hour", type=int, help="Exit quietly unless the current ET hour equals this (for DST-proof cron)")
     a = ap.parse_args()
 
@@ -188,7 +190,17 @@ def main():
         return
     sym = a.symbol.upper()
     now = dt.datetime.fromisoformat(a.now).replace(tzinfo=ET) if a.now else dt.datetime.now(ET)
-    if a.only_hour is not None and now.hour != a.only_hour:
+    cron = a.cron or os.environ.get("CRON", "")
+    if cron:
+        est = now.utcoffset() == dt.timedelta(hours=-5)
+        want = "32 12 * * 1-5" if est else "32 11 * * 1-5"
+        if cron.strip() != want:
+            print(f"Schedule '{cron}' is the off-season twin of '{want}' - skipping so it posts once.")
+            return
+        if now.hour >= 10:
+            print(f"Scheduled run started very late ({now:%H:%M} ET) - skipping. Run it by hand if you still want levels.")
+            return
+    elif a.only_hour is not None and now.hour != a.only_hour:
         print(f"Not {a.only_hour}:00 ET yet (now {now:%H:%M} ET) - skipping.")
         return
     if a.auto_fut and a.fut is None:

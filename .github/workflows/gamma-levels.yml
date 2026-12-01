@@ -2,8 +2,8 @@ name: Gamma Levels (NQ + ES + IWM 0DTE)
 
 on:
   schedule:
-    # GitHub cron runs on UTC. Both lines fire every weekday; the script only posts
-    # when it is 7 AM in New York, so it stays at ~7:32 AM ET through daylight-saving changes.
+    # GitHub cron runs on UTC. Both lines fire every weekday; the script posts only from the one
+    # that equals 7:32 AM New York time (12:32 UTC in winter, 11:32 UTC in summer), even if GitHub starts it late.
     - cron: "32 11 * * 1-5"
     - cron: "32 12 * * 1-5"
   workflow_dispatch:   # "Run workflow" button for a manual post
@@ -26,10 +26,9 @@ jobs:
         env:
           WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_GAMMA }}
           MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+          CRON: ${{ github.event.schedule }}
         run: |
           if [ "${{ inputs.glossary }}" = "true" ]; then python gex_levels.py --glossary --webhook "$WEBHOOK"; exit 0; fi
-          HOUR_FLAG="--only-hour 7"
-          if [ "$MANUAL" = "true" ]; then HOUR_FLAG=""; fi
-          python gex_levels.py --symbol NDX --auto-fut "NQ=F" --dte0 $HOUR_FLAG --webhook "$WEBHOOK"
-          python gex_levels.py --symbol SPX --fallback SPY --auto-fut "ES=F" --dte0 $HOUR_FLAG --webhook "$WEBHOOK"
-          python gex_levels.py --symbol IWM --tick 0.01 --dte0 $HOUR_FLAG --webhook "$WEBHOOK"
+          python gex_levels.py --symbol NDX --auto-fut "NQ=F" --dte0 --webhook "$WEBHOOK"
+          python gex_levels.py --symbol SPX --fallback SPY --auto-fut "ES=F" --dte0 --webhook "$WEBHOOK"
+          python gex_levels.py --symbol IWM --tick 0.01 --dte0 --webhook "$WEBHOOK"
