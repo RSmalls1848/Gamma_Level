@@ -43,6 +43,28 @@ def load_chain(symbol, path=None):
         return json.load(r)
 
 
+def load_yahoo(symbol, today, dte0, max_dte):
+    """Backup source: Yahoo Finance options chain (no greeks, so gamma is computed from IV)."""
+    import yfinance as yf
+    t = yf.Ticker(("^" + symbol) if symbol in INDEXES else symbol)
+    spot = float(t.history(period="5d")["Close"].dropna().iloc[-1])
+    rows = []
+    for e in t.options:
+        exp = dt.date.fromisoformat(e)
+        dte = (exp - today).days
+        if (dte0 and exp != today) or dte < 0 or dte > max_dte:
+            continue
+        ch = t.option_chain(e)
+        for typ, df in (("C", ch.calls), ("P", ch.puts)):
+            for _, r in df.iterrows():
+                oi = r.get("openInterest")
+                iv = r.get("impliedVolatility")
+                rows.append({"exp": exp, "type": typ, "strike": float(r["strike"]), "gamma": 0.0,
+                             "iv": float(iv) if iv == iv and iv else 0.0,
+                             "oi": float(oi) if oi == oi and oi else 0.0})
+    return spot, rows
+
+
 def parse_options(chain):
     data = chain["data"]
     spot = float(data.get("current_price") or data.get("close"))
@@ -121,15 +143,25 @@ def main():
     if a.auto_fut and a.fut is None:
         import yfinance as yf
         a.fut = float(yf.Ticker(a.auto_fut).history(period="5d", interval="1m")["Close"].dropna().iloc[-1])
-    spot, rows = parse_options(load_chain(sym, a.file))
-
     today = now.date()
+    try:
+        spot, rows = parse_options(load_chain(sym, a.file))
+        source = "CBOE"
+    except Exception as e:
+        if a.file:
+            raise
+        print(f"CBOE unavailable ({e}); using Yahoo Finance options instead.")
+        spot, rows = load_yahoo(sym, today, False, 5 if a.dte0 else a.max_dte)
+        source = "Yahoo"
+
     if a.dte0:
-        rows = [r for r in rows if r["exp"] == today]
-        if not rows:
-            print(f"No {sym} options expire today ({today}) - market holiday? Nothing posted.")
+        future = sorted({r["exp"] for r in rows if r["exp"] >= today})
+        if not future:
+            print(f"No upcoming {sym} expiries found. Nothing posted.")
             return
-        exp_tag = f"0DTE ({today:%m/%d})"
+        use = today if today in future and now.hour < 16 else next((e for e in future if e > today), future[0])
+        rows = [r for r in rows if r["exp"] == use]
+        exp_tag = f"0DTE ({use:%m/%d})"
     else:
         rows = [r for r in rows if 0 <= (r["exp"] - today).days <= a.max_dte]
         exp_tag = f"≤{a.max_dte}DTE"
@@ -180,7 +212,7 @@ def main():
 
     total = sum(net.values())
     regime = "n/a" if hvl is None else ("POSITIVE" if spot >= hvl else "NEGATIVE")
-    print(f"{sym} spot {spot:,.2f} | {exp_tag} | net GEX ${total/1e9:,.2f}B per 1% | regime {regime}")
+    print(f"[{source}] {sym} spot {spot:,.2f} | {exp_tag} | net GEX ${total/1e9:,.2f}B per 1% | regime {regime}")
     if a.fut is not None:
         print(f"Mapped to futures {a.fut:,.2f} using {mode} ({'+' if a.fut >= spot else ''}{a.fut - spot:,.2f})" if mode == "basis"
               else f"Mapped to futures {a.fut:,.2f} using ratio {a.fut/spot:.4f}")
