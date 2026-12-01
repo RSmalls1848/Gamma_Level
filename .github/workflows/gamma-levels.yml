@@ -7,6 +7,11 @@ on:
     - cron: "32 11 * * 1-5"
     - cron: "32 12 * * 1-5"
   workflow_dispatch:   # "Run workflow" button for a manual post
+    inputs:
+      glossary:
+        description: "Post the glossary of terms instead of today's levels"
+        type: boolean
+        default: false
 
 jobs:
   post:
@@ -22,6 +27,7 @@ jobs:
           WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_GAMMA }}
           MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
+          if [ "${{ inputs.glossary }}" = "true" ]; then python gex_levels.py --glossary --webhook "$WEBHOOK"; exit 0; fi
           HOUR_FLAG="--only-hour 7"
           if [ "$MANUAL" = "true" ]; then HOUR_FLAG=""; fi
           python gex_levels.py --symbol NDX --auto-fut "NQ=F" --dte0 $HOUR_FLAG --webhook "$WEBHOOK"

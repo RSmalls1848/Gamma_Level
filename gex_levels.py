@@ -132,6 +132,15 @@ def find_hvl(spot, rows, now, width=0.06, steps=241):
     return min(flips, key=lambda f: abs(f - spot)) if flips else None
 
 
+GLOSSARY = ['📖 **GAMMA LEVELS - GLOSSARY**\n\n**C1, C2, C3 - Call walls**: prices *above* the market where the most call-option gamma sits. Options dealers tend to sell into rallies there, so they act like **ceilings**. C1 is the strongest.\n**P1, P2, P3 - Put walls**: prices *below* the market where the most put-option gamma sits. Dealers tend to buy dips there, so they act like **floors**. P1 is the strongest.\n**HVL (gamma flip)**: the price where dealer gamma switches from positive to negative. The most important line of the day.\n**Positive gamma** (price *above* HVL): dealers calm the market down. Expect choppy, back-and-forth trade. Walls usually hold, so you fade them.\n**Negative gamma** (price *below* HVL): dealers speed moves up. Expect fast moves that keep going. Walls break more often, so you trade with the move.\n**Ab1, Ab2, Ab3**: other strikes with a lot of gamma. Smaller magnets and reaction points.\n**0DTE**: options that expire *today*. They drive most of the intraday moves.\n**Strength number** (the last number, e.g. `C1:27406:100`): how big the wall is compared to the others. 100 = biggest. On the chart it is the length of the bar.\n**Pts**: points of distance between price and a level.', "🐋 **WHALE PIVOT - GLOSSARY**\n\n**Whale**: a big trader. The indicator flags a 1-minute slice inside a 5-minute candle with about 3x normal volume.\n**Gold candle**: a candle with a whale inside it. A heads-up, *not* a trade.\n**🐋 in a green bubble (under candle)**: confirmed LONG signal. **🐋 in a red bubble (above candle)**: confirmed SHORT signal.\n**Aggression**: the whale pushed price its way and won. Trade *with* it.\n**Absorption**: the whale pushed, but price closed back against it, so the whale is trapped. Trade *against* it.\n**Delta**: buying volume minus selling volume in the candle. **Delta flip**: delta switches to your side on the signal candle. That's the final confirmation.\n**Whale zone**: a faint box at the price where the whale traded. The **number** on it counts how many times price came back. 0-2 = fresh and strongest. Gray box = broken, ignore it.\n**Entry / Stop / Target**: white line / red dashed line / green dashed line. Target = **3R**, three times what you risk.\n\n**Context levels on the chart**\n**PDH / PDL**: previous day high / low. **PWH / PWL**: previous week high / low. **W OPEN**: this week's opening price.\n**AS.H / AS.L**: Asia session high / low. **LO.H / LO.L**: London session high / low. **NY High / Low**: New York session high / low.\n\n**The setup**: price reaches a gamma wall or key level, then a gold candle with a 🐋 signal fires there. No level, no trade.\n_Educational only - not financial advice._"]
+
+
+def post(webhook, text):
+    req = urllib.request.Request(webhook, data=json.dumps({"content": text}).encode(),
+                                 headers={"Content-Type": "application/json", "User-Agent": "gex-levels"})
+    urllib.request.urlopen(req, timeout=20)
+
+
 def use_fallback(a):
     """Re-run with the --fallback symbol (mapped by ratio, since it is usually an ETF)."""
     if not a.fallback:
@@ -165,10 +174,18 @@ def main():
     ap.add_argument("--webhook", help="Discord webhook URL to post the levels to")
     ap.add_argument("--now", help="Override current time, ISO format (testing)")
     ap.add_argument("--auto-fut", metavar="TICKER", help="Fetch the futures price from Yahoo (e.g. NQ=F) instead of --fut")
+    ap.add_argument("--glossary", action="store_true", help="Post the glossary of terms to Discord and exit")
     ap.add_argument("--fallback", metavar="SYMBOL", help="If no usable options data for --symbol, use this one instead (e.g. SPY for SPX)")
     ap.add_argument("--only-hour", type=int, help="Exit quietly unless the current ET hour equals this (for DST-proof cron)")
     a = ap.parse_args()
 
+    if a.glossary:
+        for part in GLOSSARY:
+            print(part + "\n")
+            if a.webhook:
+                post(a.webhook, part)
+        print("Glossary posted." if a.webhook else "No webhook set; glossary not posted.")
+        return
     sym = a.symbol.upper()
     now = dt.datetime.fromisoformat(a.now).replace(tzinfo=ET) if a.now else dt.datetime.now(ET)
     if a.only_hour is not None and now.hour != a.only_hour:
@@ -301,6 +318,7 @@ def main():
         if hv is not None:
             guide.append(f"\u2022 **Flip line**: if {fut_name} crosses {f(hv)} (HVL), the regime flips. Switch playbooks.")
         guide.append("\u2022 **Entry rule**: only trade a gold whale candle with a \U0001F40B signal *at* one of these levels. No level, no trade.")
+        guide.append("_New here? See the pinned \U0001F4D6 glossary for what every term means._")
         if sym not in INDEXES:
             guide.append(f"_Built from {sym} options, scaled to {fut_name}._")
         msg = {"content": f"**Gamma levels {fut_name} ({sym}) - {exp_tag}** | regime **{regime}** | {fut_name} {f(px)}\n"
