@@ -271,7 +271,10 @@ def main():
     line = ", ".join(parts)
 
     total = sum(net.values())
-    regime = "n/a" if hvl is None else ("POSITIVE" if spot >= hvl else "NEGATIVE")
+    if hvl is not None:
+        regime = "POSITIVE" if spot >= hvl else "NEGATIVE"
+    else:
+        regime = "POSITIVE" if total_gex_at(spot, rows, now) >= 0 else "NEGATIVE"
     print(f"[{source}] {sym} spot {spot:,.2f} | {exp_tag} | net GEX ${total/1e9:,.2f}B per 1% | regime {regime}")
     if a.fut is not None:
         print(f"Mapped to futures {a.fut:,.2f} using {mode} ({'+' if a.fut >= spot else ''}{a.fut - spot:,.2f})" if mode == "basis"
@@ -294,6 +297,9 @@ def main():
         dd = (lambda v: f"{v:,.2f}") if px < 1000 else (lambda v: f"{v:,.0f}")
         hv = conv(hvl) if hvl is not None else None
         guide = ["**How to use it today**"]
+        if hv is None:
+            guide.append(f"\u2022 **Regime {regime}**: no gamma flip (HVL) within 6% of price, so the whole area around price is {regime.lower()} gamma. "
+                         + ("Expect choppy, back-and-forth trade. Walls tend to hold." if regime == "POSITIVE" else "Expect fast moves that keep going."))
         if hv is not None:
             d = px - hv
             if regime == "POSITIVE":
