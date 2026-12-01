@@ -151,7 +151,7 @@ def main():
         if a.file:
             raise
         print(f"CBOE unavailable ({e}); using Yahoo Finance options instead.")
-        spot, rows = load_yahoo(sym, today, False, 5 if a.dte0 else a.max_dte)
+        spot, rows = load_yahoo(sym, today, False, 7 if a.dte0 else a.max_dte)
         source = "Yahoo"
 
     if a.dte0:
@@ -159,15 +159,24 @@ def main():
         if not future:
             print(f"No upcoming {sym} expiries found. Nothing posted.")
             return
-        use = today if today in future and now.hour < 16 else next((e for e in future if e > today), future[0])
+        start = today if (today in future and now.hour < 16) else next((e for e in future if e > today), future[0])
+        use = None
+        for e in [x for x in future if x >= start]:
+            if any(r["exp"] == e and r["oi"] > 0 and abs(r["strike"] / spot - 1) <= a.range for r in rows):
+                use = e
+                break
+        if use is None:
+            print(f"No {sym} expiries with open interest found yet. Nothing posted.")
+            return
         rows = [r for r in rows if r["exp"] == use]
-        exp_tag = f"0DTE ({use:%m/%d})"
+        exp_tag = f"0DTE ({use:%m/%d})" if use == start else f"next exp ({use:%m/%d})"
     else:
         rows = [r for r in rows if 0 <= (r["exp"] - today).days <= a.max_dte]
         exp_tag = f"≤{a.max_dte}DTE"
     rows = [r for r in rows if r["oi"] > 0 and abs(r["strike"] / spot - 1) <= a.range]
     if not rows:
-        sys.exit("No options with open interest in range.")
+        print(f"No {sym} options with open interest in range. Nothing posted.")
+        return
 
     call_gex, put_gex = defaultdict(float), defaultdict(float)
     for r in rows:
@@ -219,6 +228,8 @@ def main():
     print(f"Expiry tag: {exp_tag}")
     print("\nPaste into the indicator:\n" + line)
 
+    if not a.webhook:
+        print("WARNING: no Discord webhook set (add the DISCORD_WEBHOOK_GAMMA secret). Nothing posted.")
     if a.webhook:
         fut_txt = f" | {a.auto_fut or 'fut'} {a.fut:,.2f}" if a.fut is not None else ""
         msg = {"content": f"**Gamma levels {sym} - {exp_tag}** | regime **{regime}**{fut_txt}\n"
