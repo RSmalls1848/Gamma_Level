@@ -252,9 +252,47 @@ def main():
     if not a.webhook:
         print("WARNING: no Discord webhook set (add the DISCORD_WEBHOOK_GAMMA secret). Nothing posted.")
     if a.webhook:
-        fut_txt = f" | {a.auto_fut or 'fut'} {a.fut:,.2f}" if a.fut is not None else ""
-        msg = {"content": f"**Gamma levels {sym} - {exp_tag}** | regime **{regime}**{fut_txt}\n"
-                          f"Paste into GEX Levels > Levels (set Expiry tag to `{exp_tag}`):\n```{line}```"}
+        fut_name = (a.auto_fut or "fut").replace("=F", "")
+        px = a.fut if a.fut is not None else spot
+        cw = sorted((conv(k), f"C{i+1}") for i, k in enumerate(calls))
+        pw = sorted((conv(k), f"P{i+1}") for i, k in enumerate(puts))
+        above = next(((v, n) for v, n in cw if v > px), None)
+        below = next(((v, n) for v, n in reversed(pw) if v < px), None)
+        biggest_c = (conv(calls[0]), "C1") if calls else None
+        biggest_p = (conv(puts[0]), "P1") if puts else None
+        f = lambda v: f"{v:,.2f}".rstrip("0").rstrip(".")
+        hv = conv(hvl) if hvl is not None else None
+        guide = ["**How to use it today**"]
+        if hv is not None:
+            d = px - hv
+            if regime == "POSITIVE":
+                guide.append(f"\u2022 **Regime POSITIVE**: {fut_name} is {abs(d):,.0f} pts above the HVL ({f(hv)}). Expect choppy, back-and-forth trade. Walls tend to hold.")
+            else:
+                guide.append(f"\u2022 **Regime NEGATIVE**: {fut_name} is {abs(d):,.0f} pts below the HVL ({f(hv)}). Expect fast moves that keep going, especially down.")
+        if above:
+            guide.append(f"\u2022 **Ceiling**: {above[1]} at {f(above[0])} is the nearest call wall above (+{above[0]-px:,.0f} pts)."
+                         + (f" Strongest call wall: C1 {f(biggest_c[0])}." if biggest_c and biggest_c[1] != above[1] else ""))
+        else:
+            guide.append("\u2022 **Ceiling**: price is above every call wall. Upside is open; don't short just because it's high.")
+        if below:
+            guide.append(f"\u2022 **Floor**: {below[1]} at {f(below[0])} is the nearest put wall below (-{px-below[0]:,.0f} pts)."
+                         + (f" Strongest put wall: P1 {f(biggest_p[0])}." if biggest_p and biggest_p[1] != below[1] else ""))
+        else:
+            guide.append("\u2022 **Floor**: price is below every put wall. Downside is open; don't buy just because it's low.")
+        if regime == "POSITIVE":
+            guide.append("\u2022 **Plan**: fade the walls. Look for a \U0001F40B SHORT at the call wall above and a \U0001F40B LONG at the put wall below, "
+                         "best on *absorption* signals. Target the middle of the range or the opposite wall.")
+        elif regime == "NEGATIVE":
+            guide.append("\u2022 **Plan**: trade with the move, don't fade it. If price breaks a put wall, the next put wall is the target. "
+                         "Favor *aggression* \U0001F40B signals in the direction of the move.")
+        if hv is not None:
+            guide.append(f"\u2022 **Flip line**: if {fut_name} crosses {f(hv)} (HVL), the regime flips. Switch playbooks.")
+        guide.append("\u2022 **Entry rule**: only trade a gold whale candle with a \U0001F40B signal *at* one of these levels. No level, no trade.")
+        if sym not in INDEXES:
+            guide.append(f"_Built from {sym} options, scaled to {fut_name}._")
+        msg = {"content": f"**Gamma levels {fut_name} ({sym}) - {exp_tag}** | regime **{regime}** | {fut_name} {f(px)}\n"
+                          f"Paste into GEX Levels > Levels (Expiry tag `{exp_tag}`):\n```{line}```\n" + "\n".join(guide)}
+        print("\n--- Discord post ---\n" + msg["content"])
         req = urllib.request.Request(a.webhook, data=json.dumps(msg).encode(),
                                      headers={"Content-Type": "application/json", "User-Agent": "gex-levels"})
         urllib.request.urlopen(req, timeout=20)
