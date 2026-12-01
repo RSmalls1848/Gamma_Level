@@ -1,0 +1,285 @@
+//@version=6
+// Gamma Levels + Context  —  Smalls Capital rebuild of the "GAMMA levels on TradingView" setup
+// Draws: Call walls (C1-C3), Put walls (P1-P3), Absolute-gamma strikes (Ab1-Ab3), HVL / gamma-flip line,
+// a regime gauge (green = positive gamma above HVL, red = negative gamma below HVL), plus context levels
+// (Weekly open, PDH/PDL, PWH/PWL, Asia/London/NY highs & lows) with historical hit-rate tooltips.
+// Gamma data cannot be pulled inside Pine — paste the NQ, ES and IWM lines from the Discord post into their boxes.
+indicator("Gamma Levels + Context [Smalls]", shorttitle = "GEX Levels", overlay = true,
+     max_lines_count = 300, max_labels_count = 300, max_boxes_count = 50, max_bars_back = 5000)
+
+// ───────────────────────── Inputs: gamma
+string G1 = "Gamma levels"
+string useFor    = input.string("Auto", "Use levels for", options = ["Auto", "NQ", "ES", "IWM"], group = G1,
+     tooltip = "Auto picks the box that matches your chart: NQ or MNQ futures, ES or MES futures, or the IWM ETF. Levels are priced for those charts only.")
+string nqRaw     = input.text_area("", "NQ levels (paste from Discord)", group = G1)
+string nqTag     = input.string("0DTE", "NQ expiry tag", group = G1)
+string esRaw     = input.text_area("", "ES levels (paste from Discord)", group = G1)
+string esTag     = input.string("0DTE", "ES expiry tag", group = G1)
+string iwmRaw    = input.text_area("", "IWM levels (paste from Discord)", group = G1)
+string iwmTag    = input.string("0DTE", "IWM expiry tag", group = G1)
+bool   showStrk  = input.bool(true, "Strike numbers on gauge", group = G1)
+int    gaugeOff  = input.int(3, "Gauge offset (bars right of price)", minval = 1, group = G1)
+int    barsOff   = input.int(8, "Wall bars offset (bars right of price)", minval = 2, group = G1)
+int    barsLen   = input.int(30, "Max wall bar length (bars)", minval = 5, group = G1)
+int    wallWidth = input.int(6, "Wall bar thickness", minval = 1, maxval = 20, group = G1)
+color  cCall     = input.color(#2e9e44, "Call walls", group = G1)
+color  cPut      = input.color(#d32f2f, "Put walls", group = G1)
+color  cAbs      = input.color(#9e9e9e, "Abs gamma (Ab)", group = G1)
+color  cHvl      = input.color(#00bcd4, "HVL", group = G1)
+bool   showPanel = input.bool(true, "Regime panel", group = G1)
+
+// ───────────────────────── Inputs: context
+string G2 = "Context levels"
+string tz       = input.string("America/New_York", "Timezone", group = G2)
+int    statLen  = input.int(71, "Hit-rate lookback (days)", minval = 5, group = G2)
+int    statLenW = input.int(52, "Hit-rate lookback (weeks)", minval = 5, group = G2)
+int    rightExt = input.int(45, "Extend context lines right (bars)", minval = 5, group = G2)
+bool   showWO   = input.bool(true, "Weekly open", group = G2)
+bool   showPD   = input.bool(true, "Previous day high/low", group = G2)
+bool   showPW   = input.bool(true, "Previous week high/low", group = G2)
+bool   showAS   = input.bool(true, "Asia H/L", inline = "as", group = G2)
+string asSess   = input.session("2000-0000", "", inline = "as", group = G2)
+bool   showLO   = input.bool(true, "London H/L", inline = "lo", group = G2)
+string loSess   = input.session("0200-0500", "", inline = "lo", group = G2)
+bool   showNY   = input.bool(true, "NY H/L", inline = "ny", group = G2)
+string nySess   = input.session("0930-1600", "", inline = "ny", group = G2)
+color  cPD = #2962ff
+color  cPW = #fdd835
+color  cWO = #fdd835
+color  cAS = #ff9800
+color  cLO = #26c6da
+color  cNY = #26a69a
+
+// ───────────────────────── Pick the levels box that matches this chart
+string root  = str.upper(syminfo.root)
+string tick_ = str.upper(syminfo.ticker)
+string auto  = (root == "NQ" or root == "MNQ") ? "NQ" : (root == "ES" or root == "MES") ? "ES" : (tick_ == "IWM") ? "IWM" : "NONE"
+string pick     = useFor == "Auto" ? auto : useFor
+string gexRaw   = pick == "NQ" ? nqRaw : pick == "ES" ? esRaw : pick == "IWM" ? iwmRaw : ""
+string expLabel = pick == "NQ" ? nqTag : pick == "ES" ? esTag : pick == "IWM" ? iwmTag : ""
+
+// ───────────────────────── Parse gamma levels
+type GLevel
+    string name
+    float  price
+    float  strength
+
+var array<GLevel> levels = array.new<GLevel>()
+var float hvl  = na
+var float c1   = na
+var float p1   = na
+var float maxC = 1.0
+var float maxP = 1.0
+var float maxA = 1.0
+
+if barstate.isfirst
+    string raw = str.replace_all(str.replace_all(str.replace_all(gexRaw, "\n", ","), ";", ","), " ", "")
+    for item in str.split(raw, ",")
+        if str.length(item) > 0
+            array<string> parts = str.split(item, ":")
+            if parts.size() >= 2
+                string nm = str.upper(parts.get(0))
+                float  px = str.tonumber(parts.get(1))
+                float  st = parts.size() >= 3 ? str.tonumber(parts.get(2)) : 100.0
+                st := na(st) ? 100.0 : st
+                if not na(px)
+                    if nm == "HVL"
+                        hvl := px
+                    else
+                        levels.push(GLevel.new(nm, px, st))
+                        if str.startswith(nm, "C")
+                            maxC := math.max(maxC, st)
+                            c1 := nm == "C1" ? px : c1
+                        else if str.startswith(nm, "P")
+                            maxP := math.max(maxP, st)
+                            p1 := nm == "P1" ? px : p1
+                        else
+                            maxA := math.max(maxA, st)
+
+// ───────────────────────── Context: higher-timeframe levels + hit rates
+[pdH, pdL, pdT, pdRateH, pdRateL] = request.security(syminfo.tickerid, "D",
+     [high[1], low[1], time[1], ta.sma(high >= high[1] ? 1.0 : 0.0, statLen)[1], ta.sma(low <= low[1] ? 1.0 : 0.0, statLen)[1]],
+     lookahead = barmerge.lookahead_on)
+[pwH, pwL, pwT, pwRateH, pwRateL, wOpen] = request.security(syminfo.tickerid, "W",
+     [high[1], low[1], time[1], ta.sma(high >= high[1] ? 1.0 : 0.0, statLenW)[1], ta.sma(low <= low[1] ? 1.0 : 0.0, statLenW)[1], open],
+     lookahead = barmerge.lookahead_on)
+
+bool newDay  = timeframe.change("D")
+bool newWeek = timeframe.change("W")
+var int dayStart  = bar_index
+var int weekStart = bar_index
+if newDay
+    dayStart := bar_index
+if newWeek
+    weekStart := bar_index
+
+// ───────────────────────── Context: session highs/lows + "was it taken later that day" stats
+type Sess
+    float      h
+    float      l
+    bool       active
+    bool       done
+    bool       hitH
+    bool       hitL
+    int        startBar
+    array<int> histH
+    array<int> histL
+
+method step(Sess s, bool inS, bool nd, int n) =>
+    if nd
+        if s.done
+            s.histH.push(s.hitH ? 1 : 0)
+            s.histL.push(s.hitL ? 1 : 0)
+            if s.histH.size() > n
+                s.histH.shift()
+                s.histL.shift()
+        s.done := false
+        s.hitH := false
+        s.hitL := false
+    if inS and not s.active
+        s.active   := true
+        s.h        := high
+        s.l        := low
+        s.startBar := bar_index
+    else if inS
+        s.h := math.max(s.h, high)
+        s.l := math.min(s.l, low)
+    else if s.active
+        s.active := false
+        s.done   := true
+    if s.done and not s.active
+        if high >= s.h
+            s.hitH := true
+        if low <= s.l
+            s.hitL := true
+    s.done
+
+newSess() => Sess.new(na, na, false, false, false, false, na, array.new<int>(), array.new<int>())
+var Sess asia = newSess()
+var Sess lon  = newSess()
+var Sess ny   = newSess()
+asia.step(not na(time(timeframe.period, asSess, tz)), newDay, statLen)
+lon.step(not na(time(timeframe.period, loSess, tz)), newDay, statLen)
+ny.step(not na(time(timeframe.period, nySess, tz)), newDay, statLen)
+
+// ───────────────────────── Drawing helpers
+var array<line>  L = array.new<line>()
+var array<label> B = array.new<label>()
+var array<box>   X = array.new<box>()
+
+clearAll() =>
+    for l in L
+        l.delete()
+    for b in B
+        b.delete()
+    for x in X
+        x.delete()
+    L.clear()
+    B.clear()
+    X.clear()
+
+tipOf(string name, float px, int t, float rate, int n, string unit) =>
+    string s = name + ": " + str.tostring(px, format.mintick)
+    if not na(t)
+        s += "\nDate: " + str.format_time(t, "MM/dd/yyyy", tz)
+    if not na(rate)
+        s += "\n" + str.tostring(math.round(rate * 100)) + "% hit rate over " + str.tostring(n) + " " + unit
+    s
+
+ctx(int x1, float y, color c, string st, string txt, string tip, string sz) =>
+    if not na(y) and not na(x1)
+        int xs = math.max(x1, bar_index - 4900)
+        L.push(line.new(xs, y, bar_index + rightExt, y, color = c, style = st, width = 1))
+        B.push(label.new(bar_index + rightExt, y, txt, color = color(na), textcolor = c, style = label.style_label_left, size = sz, tooltip = tip))
+
+sessAvg(array<int> a) => a.size() > 0 ? a.avg() : na
+
+// ───────────────────────── Render (last bar only, redrawn every tick)
+if barstate.islast
+    clearAll()
+    int ds = math.max(dayStart, bar_index - 4900)
+
+    // Context levels
+    if showWO
+        ctx(weekStart, wOpen, cWO, line.style_solid, "W OPEN", tipOf("Weekly Open", wOpen, na, na, 0, ""), size.small)
+    if showPD
+        ctx(dayStart, pdH, cPD, line.style_solid, "PDH", tipOf("Previous Day High", pdH, pdT, pdRateH, statLen, "days"), size.small)
+        ctx(dayStart, pdL, cPD, line.style_solid, "PDL", tipOf("Previous Day Low", pdL, pdT, pdRateL, statLen, "days"), size.small)
+    if showPW
+        ctx(weekStart, pwH, cPW, line.style_solid, "PWH", tipOf("Previous Week High", pwH, pwT, pwRateH, statLenW, "weeks"), size.small)
+        ctx(weekStart, pwL, cPW, line.style_solid, "PWL", tipOf("Previous Week Low", pwL, pwT, pwRateL, statLenW, "weeks"), size.small)
+    if showAS
+        ctx(asia.startBar, asia.h, cAS, line.style_dashed, "AS.H", tipOf("Asia High", asia.h, na, sessAvg(asia.histH), asia.histH.size(), "days"), size.normal)
+        ctx(asia.startBar, asia.l, cAS, line.style_dashed, "AS.L", tipOf("Asia Low", asia.l, na, sessAvg(asia.histL), asia.histL.size(), "days"), size.normal)
+    if showLO
+        ctx(lon.startBar, lon.h, cLO, line.style_dashed, "LO.H", tipOf("London High", lon.h, na, sessAvg(lon.histH), lon.histH.size(), "days"), size.normal)
+        ctx(lon.startBar, lon.l, cLO, line.style_dashed, "LO.L", tipOf("London Low", lon.l, na, sessAvg(lon.histL), lon.histL.size(), "days"), size.normal)
+    if showNY
+        ctx(ny.startBar, ny.h, cNY, line.style_dotted, "NY High", tipOf("NY High", ny.h, na, na, 0, ""), size.small)
+        ctx(ny.startBar, ny.l, cNY, line.style_dotted, "NY Low", tipOf("NY Low", ny.l, na, na, 0, ""), size.small)
+
+    // Gamma levels
+    if levels.size() > 0
+        int gx = bar_index + gaugeOff
+        int x0 = bar_index + barsOff
+        float top = na
+        float bot = na
+        for lv in levels
+            top := na(top) ? lv.price : math.max(top, lv.price)
+            bot := na(bot) ? lv.price : math.min(bot, lv.price)
+        if not na(hvl)
+            top := math.max(top, hvl)
+            bot := math.min(bot, hvl)
+            // Regime gauge: green (positive gamma) above HVL, red (negative gamma) below
+            X.push(box.new(gx, top, gx + 2, hvl, border_color = color.new(cCall, 60), bgcolor = color.new(cCall, 80)))
+            X.push(box.new(gx, hvl, gx + 2, bot, border_color = color.new(cPut, 60), bgcolor = color.new(cPut, 80)))
+            L.push(line.new(ds, hvl, x0 + barsLen, hvl, color = cHvl, style = line.style_dashed, width = 1))
+            B.push(label.new(x0, hvl, "●  HVL  ⊙ " + expLabel, color = color(na), textcolor = close >= hvl ? cCall : cPut,
+                 style = label.style_label_left, size = size.small, tooltip = "HVL / gamma flip: " + str.tostring(hvl, format.mintick)))
+            if showStrk
+                B.push(label.new(gx, hvl, str.tostring(hvl), color = color(na), textcolor = cHvl, style = label.style_label_right, size = size.tiny))
+        for lv in levels
+            bool  isC = str.startswith(lv.name, "C")
+            bool  isP = str.startswith(lv.name, "P")
+            color c   = isC ? cCall : isP ? cPut : cAbs
+            float mx  = isC ? maxC : isP ? maxP : maxA
+            int   len = math.max(3, int(math.round(barsLen * lv.strength / mx)))
+            string tip = lv.name + " " + str.tostring(lv.price, format.mintick) + "  |  strength " + str.tostring(lv.strength, "#")
+            if isC or isP
+                L.push(line.new(x0, lv.price, x0 + len, lv.price, color = color.new(c, 15), width = wallWidth))
+                B.push(label.new(x0 + len + 1, lv.price, lv.name, color = color(na), textcolor = c, style = label.style_label_left, size = size.small, tooltip = tip))
+            else
+                L.push(line.new(ds, lv.price, x0 + barsLen, lv.price, color = c, style = line.style_dashed, width = 1))
+                B.push(label.new(x0 - 1, lv.price, lv.name, color = color(na), textcolor = c, style = label.style_label_right, size = size.small, tooltip = tip))
+            if showStrk
+                color sc = na(hvl) ? c : lv.price >= hvl ? cCall : cPut
+                B.push(label.new(gx, lv.price, str.tostring(lv.price), color = color(na), textcolor = sc, style = label.style_label_right, size = size.tiny))
+
+// ───────────────────────── Regime panel
+var table tb = table.new(position.top_right, 2, 5, bgcolor = color.new(#131722, 5), border_color = #2a2e39, border_width = 1)
+if barstate.islast and showPanel
+    bool  pos = not na(hvl) and close >= hvl
+    float cAbove = na
+    float pBelow = na
+    for lv in levels
+        if str.startswith(lv.name, "C") and lv.price > close
+            cAbove := na(cAbove) ? lv.price : math.min(cAbove, lv.price)
+        if str.startswith(lv.name, "P") and lv.price < close
+            pBelow := na(pBelow) ? lv.price : math.max(pBelow, lv.price)
+    string hint = pick == "NONE" ? "Not NQ / ES / IWM" : "Paste " + pick + " levels"
+    table.cell(tb, 0, 0, "γ Regime" + (pick == "NONE" ? "" : " · " + pick), text_color = color.gray, text_size = size.small)
+    table.cell(tb, 1, 0, na(hvl) ? hint : pos ? "POSITIVE" : "NEGATIVE", text_color = na(hvl) ? color.orange : pos ? cCall : cPut, text_size = size.small)
+    table.cell(tb, 0, 1, "vs HVL", text_color = color.gray, text_size = size.small)
+    table.cell(tb, 1, 1, na(hvl) ? "—" : str.tostring(close - hvl, "+#.##;-#.##") + " pts", text_color = color.white, text_size = size.small)
+    table.cell(tb, 0, 2, "Call wall ↑", text_color = color.gray, text_size = size.small)
+    table.cell(tb, 1, 2, na(cAbove) ? "—" : str.tostring(cAbove), text_color = cCall, text_size = size.small)
+    table.cell(tb, 0, 3, "Put wall ↓", text_color = color.gray, text_size = size.small)
+    table.cell(tb, 1, 3, na(pBelow) ? "—" : str.tostring(pBelow), text_color = cPut, text_size = size.small)
+    table.cell(tb, 0, 4, "Playbook", text_color = color.gray, text_size = size.small)
+    table.cell(tb, 1, 4, na(hvl) ? "—" : pos ? "Fade walls · mean revert" : "Trend · expect expansion", text_color = color.white, text_size = size.small)
+
+// ───────────────────────── Alerts
+alertcondition(ta.crossover(close, hvl),  "HVL: crossed above (positive gamma)", "{{ticker}} crossed ABOVE HVL — positive gamma regime")
+alertcondition(ta.crossunder(close, hvl), "HVL: crossed below (negative gamma)", "{{ticker}} crossed BELOW HVL — negative gamma regime")
+alertcondition(high >= c1 and high[1] < c1, "Call wall C1 touched", "{{ticker}} tagged Call Wall C1")
+alertcondition(low <= p1 and low[1] > p1,  "Put wall P1 touched",  "{{ticker}} tagged Put Wall P1")

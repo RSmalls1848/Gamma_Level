@@ -1,4 +1,4 @@
-name: Gamma Levels (NQ + ES 0DTE)
+name: Gamma Levels (NQ + ES + IWM 0DTE)
 
 on:
   schedule:
@@ -32,3 +32,4 @@ jobs:
           if [ "$MANUAL" = "true" ]; then HOUR_FLAG=""; fi
           python gex_levels.py --symbol NDX --auto-fut "NQ=F" --dte0 $HOUR_FLAG --webhook "$WEBHOOK"
           python gex_levels.py --symbol SPX --fallback SPY --auto-fut "ES=F" --dte0 $HOUR_FLAG --webhook "$WEBHOOK"
+          python gex_levels.py --symbol IWM --tick 0.01 --dte0 $HOUR_FLAG --webhook "$WEBHOOK"
