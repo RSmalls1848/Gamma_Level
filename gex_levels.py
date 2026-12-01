@@ -46,10 +46,23 @@ def load_chain(symbol, path=None):
 def load_yahoo(symbol, today, dte0, max_dte):
     """Backup source: Yahoo Finance options chain (no greeks, so gamma is computed from IV)."""
     import yfinance as yf
+    import time
     t = yf.Ticker(("^" + symbol) if symbol in INDEXES else symbol)
+    expiries = ()
+    for attempt in range(4):
+        try:
+            expiries = t.options
+        except Exception as e:
+            print(f"Yahoo error ({e})")
+        if expiries:
+            break
+        wait = 30 * (attempt + 1)
+        print(f"Yahoo returned no expiries (likely rate-limited); retrying in {wait}s...")
+        time.sleep(wait)
+        t = yf.Ticker(("^" + symbol) if symbol in INDEXES else symbol)
     spot = float(t.history(period="5d")["Close"].dropna().iloc[-1])
     rows = []
-    for e in t.options:
+    for e in expiries:
         exp = dt.date.fromisoformat(e)
         dte = (exp - today).days
         if (dte0 and exp != today) or dte < 0 or dte > max_dte:
