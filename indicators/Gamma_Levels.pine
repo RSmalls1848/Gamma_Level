@@ -16,7 +16,7 @@ string nqTag     = input.string("0DTE (12/01)", "NQ expiry tag", group = G1)
 string esRaw     = input.text_area("C1:7373.5:100, C2:7423.75:45, C3:7403.75:25, P1:7293.25:100, P2:7333.5:91, P3:7233:87, HVL:7229, Ab1:7353.5:100, Ab2:7383.75:95, Ab3:7323.25:72", "ES levels (paste from Discord)", group = G1)
 string esTag     = input.string("0DTE (12/01)", "ES expiry tag", group = G1)
 string iwmRaw    = input.text_area("C1:277:100, C2:275:66, C3:274:25, P1:270:100, P2:271:64, P3:269:62, HVL:267.41, Ab1:273:100, Ab2:265:52, Ab3:272:15", "IWM levels (paste from Discord)", group = G1)
-string iwmTag    = input.string("0DTE", "IWM expiry tag", group = G1)
+string iwmTag    = input.string("0DTE (12/01)", "IWM expiry tag", group = G1)
 bool   showStrk  = input.bool(true, "Strike numbers on gauge", group = G1)
 int    gaugeOff  = input.int(3, "Gauge offset (bars right of price)", minval = 1, group = G1)
 int    barsOff   = input.int(8, "Wall bars offset (bars right of price)", minval = 2, group = G1)
@@ -266,7 +266,7 @@ if barstate.islast and showPanel
             cAbove := na(cAbove) ? lv.price : math.min(cAbove, lv.price)
         if str.startswith(lv.name, "P") and lv.price < close
             pBelow := na(pBelow) ? lv.price : math.max(pBelow, lv.price)
-    string hint = pick == "NONE" ? "Not NQ / ES / IWM" : "Paste " + pick + " levels"
+    string hint = pick == "NONE" ? "Not NQ / ES / IWM" : levels.size() > 0 ? "No HVL today" : "Paste " + pick + " levels"
     table.cell(tb, 0, 0, "γ Regime" + (pick == "NONE" ? "" : " · " + pick), text_color = color.gray, text_size = size.small)
     table.cell(tb, 1, 0, na(hvl) ? hint : pos ? "POSITIVE" : "NEGATIVE", text_color = na(hvl) ? color.orange : pos ? cCall : cPut, text_size = size.small)
     table.cell(tb, 0, 1, "vs HVL", text_color = color.gray, text_size = size.small)
